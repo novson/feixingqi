@@ -23,8 +23,7 @@ export const PER_SIDE = TRACK / 4
 export const DIE_FACES = 6
 export const TAKEOFF_DIE = 6
 export const MAX_ROLL_STREAK = 3
-// 棋盘是「外圈 28 格 + 内圈 28 格」的双层结构，机场在每边的中点，
-// 飞棋跨越 14 格正好落到棋盘对面一侧的机场（经典飞棋的「飞到对面」）。
+// 飞棋跨越 14 格（四分之一圈），UI 航线必须指向实际落点。
 export const FLY_DISTANCE = TRACK / 4
 
 export const MIN_PLAYERS = 2
@@ -100,6 +99,7 @@ export function resolveLanding(seat, target, players, options = {}) {
 
   let position = target
   const effects = []
+  const path = []
   let jumpsLeft = 1
   let fliesLeft = 1
   let guard = 0
@@ -110,24 +110,27 @@ export function resolveLanding(seat, target, players, options = {}) {
       position += FLY_DISTANCE
       fliesLeft -= 1
       effects.push('FLY')
+      path.push({ position, kind: 'FLY' })
       // 飞到对面一侧的机场后按规则再前进一个同色间距
       if (jumpsLeft > 0 && isOnTrack(position) && position + jumpDistance <= FINISH) {
         position += jumpDistance
         jumpsLeft -= 1
         effects.push('JUMP')
+      path.push({ position, kind: 'JUMP' })
       }
       continue
     }
-    if (jumpsLeft > 0 && cellColor(cell, players) === seat && position + jumpDistance <= FINISH) {
+    if (jumpsLeft > 0 && (cellColor(cell, players) === seat || (options.takeoff && position === 0)) && position + jumpDistance <= FINISH) {
       position += jumpDistance
       jumpsLeft -= 1
       effects.push('JUMP')
+      path.push({ position, kind: 'JUMP' })
       continue
     }
     break
   }
 
-  return { position, effects }
+  return { position, effects, path }
 }
 
 const EFFECT_TEXT = { JUMP: '跳棋', FLY: '飞棋' }

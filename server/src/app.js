@@ -69,6 +69,18 @@ export async function buildApp(options = {}) {
     return { room: game.snapshot() }
   })
 
+  app.post('/api/rooms/:roomId/rematch', async (request) => {
+    const body = request.body || {}
+    const game = rooms.rematch(request.params.roomId, body.playerId, body.reconnectToken)
+    return { room: game.snapshot() }
+  })
+
+  app.post('/api/rooms/:roomId/react', async (request) => {
+    const body = request.body || {}
+    const game = rooms.react(request.params.roomId, body.playerId, body.reconnectToken, body.reaction)
+    return { room: game.snapshot() }
+  })
+
   app.post('/api/rooms/:roomId/roll', async (request) => {
     const body = request.body || {}
     const game = rooms.roll(request.params.roomId, body.playerId, body.reconnectToken)

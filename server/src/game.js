@@ -32,6 +32,13 @@ export class Game {
     this.jumpMode = options.jumpMode === 'CLASSIC4' ? 'CLASSIC4' : 'AUTO'
     this.flyEnabled = options.flyEnabled !== false
     this.endOnFirst = options.endOnFirst !== false
+    this.mode = ['CLASSIC', 'SPRINT', 'DOGFIGHT'].includes(options.mode) ? options.mode : 'CLASSIC'
+    this.aiLevel = options.aiLevel === 'CASUAL' ? 'CASUAL' : 'TACTICAL'
+    this.round = 0
+    this.bonusChain = 0
+    this.lastRoll = null
+    this.lastMove = null
+    this.lastReaction = null
     this.players = []
     this.phase = PHASE.LOBBY
     this.turnSeat = 0
@@ -116,6 +123,13 @@ export class Game {
   start() {
     if (!this.canStart()) throw new GameError('至少需要 2 位玩家才能开始')
     this.phase = PHASE.PLAYING
+    this.round += 1
+    this.lastRoll = null
+    this.lastMove = null
+    this.lastReaction = null
+    this.bonusChain = 0
+    this.finishedAt = null
+    this.log = []
     this.startedAt = Date.now()
     this.players.forEach((player) => {
       player.planes = Array.from({ length: this.planesPerPlayer }, () => HANGAR)
@@ -123,7 +137,7 @@ export class Game {
       player.stats = { crashes: 0, jumps: 0, flies: 0, rolls: 0 }
     })
     this.ranking = []
-    this.turnSeat = 0
+    this.turnSeat = (this.round - 1) % this.seatCount
     this.turnState = TURN_STATE.ROLL
     this.die = null
     this.streak = 0
@@ -148,6 +162,7 @@ export class Game {
     this.streak = die === TAKEOFF_DIE ? this.streak + 1 : 0
     this.legal = this.legalPlanes(player.seat, die)
     this.pushLog(player.seat, `${player.nickname} 掷出 ${die} 点`, 'ROLL')
+    this.lastRoll = { id: randomUUID(), seat: player.seat, die, noMove: this.legal.length === 0 }
 
     if (this.streak > MAX_ROLL_STREAK || this.legal.length === 0) {
       const reason = this.streak > MAX_ROLL_STREAK ? '连续 3 次 6 点，本回合结束' : '无棋可走'
@@ -186,8 +201,9 @@ export class Game {
     if (from === undefined || from === FINISH) return null
 
     if (from === HANGAR) {
-      if (die !== TAKEOFF_DIE) return null
+      if (die !== TAKEOFF_DIE && !(this.mode !== 'CLASSIC' && die === 1)) return null
       const landing = resolveLanding(seat, 0, this.seatCount, {
+        takeoff: true,
         jumpMode: this.jumpMode,
         flyEnabled: this.flyEnabled
       })
@@ -197,6 +213,7 @@ export class Game {
         from,
         to: landing.position,
         takeoff: true,
+        path: [{ position: 0, kind: 'TAKEOFF' }, ...landing.path],
         effects: landing.effects,
         crashed,
         finishes: landing.position === FINISH
@@ -215,6 +232,7 @@ export class Game {
       from,
       to: landing.position,
       takeoff: false,
+      path: [...Array.from({ length: die }, (_, i) => ({ position: from + i + 1, kind: 'STEP' })), ...landing.path],
       effects: landing.effects,
       crashed,
       finishes: landing.position === FINISH
@@ -243,6 +261,7 @@ export class Game {
     const preview = this.previewMove(player.seat, planeIndex, this.die)
     if (!preview) throw new GameError('该棋子无法移动')
 
+    this.lastMove = { id: randomUUID(), seat: player.seat, ...preview }
     player.planes[planeIndex] = preview.to
     if (preview.to === FINISH) {
       this.pushLog(player.seat, `${player.nickname} 的一架飞机到家`, 'HOME')
@@ -279,7 +298,7 @@ export class Game {
       this.endGame()
       return preview
     }
-    this.finishTurn(turnSeconds)
+    this.finishTurn(turnSeconds, this.mode === 'DOGFIGHT' && preview.crashed.length > 0)
     return preview
   }
 
@@ -290,19 +309,22 @@ export class Game {
   }
 
   /** 结束当前回合并交出行动权。 */
-  finishTurn(turnSeconds = 0) {
+  finishTurn(turnSeconds = 0, collisionBonus = false) {
     const player = this.currentPlayer()
-    const extraRoll = this.die === TAKEOFF_DIE && this.streak < MAX_ROLL_STREAK && player && player.rank === null
+    const sixBonus = this.die === TAKEOFF_DIE && this.streak < MAX_ROLL_STREAK
+    const extraRoll = (sixBonus || collisionBonus) && this.bonusChain < MAX_ROLL_STREAK - 1 && player && player.rank === null
+    if (collisionBonus && extraRoll && !sixBonus) this.pushLog(player.seat, '空战奖励：获得额外一次掷骰！', 'EFFECT')
     this.die = null
     this.legal = []
     if (extraRoll) {
-      this.streak = this.streak
+      this.bonusChain += 1
       this.turnState = TURN_STATE.ROLL
       this.refreshTurnDeadline(turnSeconds)
       this.version += 1
       return
     }
     this.streak = 0
+    this.bonusChain = 0
     this.turnState = TURN_STATE.ROLL
     const next = this.nextSeat(this.turnSeat)
     if (next === -1) {
@@ -364,6 +386,13 @@ export class Game {
     return {
       id: this.id,
       name: this.name,
+      code: this.code,
+      mode: this.mode,
+      aiLevel: this.aiLevel,
+      round: this.round,
+      lastRoll: this.lastRoll,
+      lastMove: this.lastMove,
+      lastReaction: this.lastReaction,
       hostId: this.hostId,
       phase: this.phase,
       maxPlayers: this.maxPlayers,

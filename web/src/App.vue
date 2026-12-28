@@ -1,4 +1,5 @@
 <script setup>
+import PlaneIcon from './components/PlaneIcon.vue'
 import { computed, onMounted, ref } from 'vue'
 import Lobby from './components/Lobby.vue'
 import NicknameGate from './components/NicknameGate.vue'
@@ -42,7 +43,8 @@ async function createRoom(payload) {
   busy.value = true
   error.value = ''
   try {
-    const result = await api.createRoom({ ...payload, hostNickname: nickname.value })
+    const { autoStart, ...settings } = payload
+    const result = await api.createRoom({ ...settings, hostNickname: nickname.value })
     session.value = saveSession({
       roomId: result.room.id,
       playerId: result.playerId,
@@ -50,6 +52,7 @@ async function createRoom(payload) {
       roomName: result.room.name
     })
     view.value = 'room'
+    if (autoStart) await api.start(result.room.id, { playerId: result.playerId, reconnectToken: result.reconnectToken })
   } catch (failure) {
     error.value = failure.message
   } finally {
@@ -147,10 +150,10 @@ onMounted(async () => {
 <template>
   <div class="app">
     <header v-if="nickname" class="row topbar">
-      <div class="brand">✈️ 在线飞行棋</div>
+      <div class="brand"><span class="brand-mark"><PlaneIcon/></span><div>飞行棋 <small>FLIGHT CLUB</small></div></div>
       <span class="spacer"></span>
-      <span class="small muted">{{ nickname }}</span>
-      <button class="ghost" @click="changeNickname">换个昵称</button>
+      <span class="profile"><i>{{nickname.slice(0,1)}}</i><span>{{ nickname }}</span></span>
+      <button v-if="view==='lobby'" class="ghost" @click="changeNickname">换昵称</button>
     </header>
 
     <p v-if="error" class="error">{{ error }}</p>
@@ -181,14 +184,9 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.topbar {
-  margin-bottom: 14px;
-}
+.topbar{margin-bottom:20px;padding:0 0 12px;border-bottom:1px solid #34525b;gap:9px}
 
-.brand {
-  font-size: 18px;
-  font-weight: 700;
-}
+.brand{display:flex;gap:10px;align-items:center;font-size:21px;font-weight:900;line-height:1.02}.brand small{display:block;font-size:9px;letter-spacing:2px;color:var(--muted);margin-top:5px}.brand-mark{width:42px;height:42px;display:grid;place-items:center;border-radius:14px;background:var(--accent);color:#18443e;font-size:27px;transform:rotate(-8deg)}.profile{display:flex;align-items:center;gap:7px;font-size:13px;max-width:180px;overflow:hidden}.profile i{font-style:normal;flex:0 0 27px;height:27px;display:grid;place-items:center;border-radius:50%;background:#3b5962;color:#d6eee7}.profile span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}@media(max-width:600px){.topbar{margin-bottom:10px;padding-bottom:8px}.brand{font-size:16px}.brand-mark{width:33px;height:33px;font-size:21px}.brand small{font-size:8px}.topbar button{padding:7px 8px;font-size:11px}.profile{max-width:100px}}
 
 .error,
 .notice {

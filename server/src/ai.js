@@ -1,51 +1,45 @@
 import { FINISH, HANGAR, TRACK, absoluteCell, isOnTrack } from './rules.js'
 
-/**
- * AI 出招：优先撞子与到家，其次推进度，并尽量避开被追尾的格子。
- * 只做启发式打分，不搜索深层局面。
- */
-export function chooseMove(game, seat, legal) {
-  if (!legal || legal.length === 0) return null
-  let best = null
-  let bestScore = -Infinity
+// Casual pilots favour progress; tactical pilots estimate all legal opponent dice outcomes,
+// including jumps and flights, rather than only checking the next six cells.
+export function chooseMove(game, seat, legal, random = Math.random) {
+  if (!legal?.length) return null
+  if (game.aiLevel === 'CASUAL' && random() < .33) return legal[Math.floor(random()*legal.length)].plane
+  let best = null, bestScore = -Infinity
+  const threats = game.aiLevel === 'CASUAL' ? new Map() : threatMap(game, seat)
   for (const move of legal) {
-    const score = scoreMove(game, seat, move) + Math.random() * 6
-    if (score > bestScore) {
-      bestScore = score
-      best = move
-    }
+    const score = scoreMove(game, seat, move, threats) + random()*4
+    if (score > bestScore) { bestScore = score; best = move }
   }
-  return best ? best.plane : null
+  return best.plane
 }
 
-function scoreMove(game, seat, move) {
-  const players = game.seatCount
-  let score = 0
-  if (move.finishes) score += 900
-  score += move.crashed.length * 170
-  if (move.takeoff) score += 90
-  if (move.effects.includes('FLY')) score += 70
-  if (move.effects.includes('JUMP')) score += 25
-
-  const from = move.from === HANGAR ? 0 : move.from
-  score += (move.to - from) * 3
-
-  if (move.to >= TRACK) {
-    score += 45 // 进终点通道后绝对安全
-    if (move.to === FINISH) score += 200
-  } else {
-    const cell = absoluteCell(seat, move.to, players)
-    let threats = 0
-    game.players.forEach((other) => {
-      if (other.seat === seat || other.rank !== null) return
-      other.planes.forEach((position) => {
-        if (!isOnTrack(position)) return
-        const otherCell = absoluteCell(other.seat, position, players)
-        const behind = (cell - otherCell + TRACK) % TRACK
-        if (behind >= 1 && behind <= 6) threats += 1
-      })
-    })
-    score -= threats * 32
+export function threatMap(game, seat) {
+  const threats = new Map()
+  for (const opponent of game.players) {
+    if (opponent.seat === seat || opponent.rank !== null) continue
+    for (let die=1;die<=6;die++) {
+      const reachable = new Set(game.legalPlanes(opponent.seat, die)
+        .filter(m=>isOnTrack(m.to)).map(m=>absoluteCell(opponent.seat,m.to,game.seatCount)))
+      for (const cell of reachable) {
+        if (!threats.has(cell)) threats.set(cell,new Set())
+        threats.get(cell).add(`${opponent.seat}:${die}`)
+      }
+    }
   }
+  return threats
+}
+
+function scoreMove(game, seat, m, threats) {
+  const from = Math.max(0,m.from)
+  let score=(m.to-from)*3 + m.crashed.length*170
+  if(m.finishes) score+=1100
+  if(m.takeoff) score+=game.players[seat].planes.every(p=>p===HANGAR)?135:65
+  if(m.effects.includes('FLY'))score+=70
+  if(m.effects.includes('JUMP'))score+=25
+  if(m.to>=TRACK)score+=70
+  else score-=(threats.get(absoluteCell(seat,m.to,game.seatCount))?.size||0)*45
+  if(isOnTrack(m.from))score+=(threats.get(absoluteCell(seat,m.from,game.seatCount))?.size||0)*22
+  if(m.crashed.length && game.mode==='DOGFIGHT')score+=80
   return score
 }

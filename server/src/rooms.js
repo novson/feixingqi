@@ -27,7 +27,9 @@ export class RoomManager {
       planesPerPlayer: clampInt(options.planesPerPlayer, 1, 6, DEFAULT_PLANES),
       jumpMode: options.jumpMode === 'CLASSIC4' ? 'CLASSIC4' : 'AUTO',
       flyEnabled: options.flyEnabled !== false,
-      endOnFirst: options.endOnFirst !== false
+      endOnFirst: options.endOnFirst !== false,
+      mode: options.mode,
+      aiLevel: options.aiLevel
     })
     const host = game.addPlayer({ nickname: normalizeNickname(options.hostNickname) })
     game.code = this.nextCode()
@@ -58,6 +60,8 @@ export class RoomManager {
       jumpMode: game.jumpMode,
       flyEnabled: game.flyEnabled,
       endOnFirst: game.endOnFirst,
+      mode: game.mode,
+      aiLevel: game.aiLevel,
       hostNickname: game.players.find((player) => player.id === game.hostId)?.nickname || '',
       version: game.version,
       updatedAt: game.startedAt || game.createdAt
@@ -73,8 +77,14 @@ export class RoomManager {
 
   joinRoom(roomId, { nickname }) {
     const game = this.require(roomId)
-    if (game.players.length >= game.maxPlayers) throw new GameError('房间已满')
-    const player = game.addPlayer({ nickname: normalizeNickname(nickname) })
+    const name = normalizeNickname(nickname)
+    if (game.phase !== PHASE.LOBBY) throw new GameError('对局已经开始，无法加入')
+    if (game.players.length >= game.maxPlayers) {
+      const ai = [...game.players].reverse().find(p => p.ai)
+      if (!ai) throw new GameError('房间已满')
+      game.removePlayer(ai.id)
+    }
+    const player = game.addPlayer({ nickname: name })
     this.notify(game)
     return { game, player, resumed: false }
   }
@@ -109,10 +119,34 @@ export class RoomManager {
     const game = this.require(roomId)
     this.requireHost(game, playerId, token)
     if (game.players.length < MIN_PLAYERS) throw new GameError(`至少需要 ${MIN_PLAYERS} 位玩家`)
-    if (game.players.length < game.maxPlayers && game.players.every((player) => !player.ai))
-      throw new GameError('还有空位，可以再加人或让 AI 补位')
     game.start()
     this.resetTurnClock(game)
+    this.notify(game)
+    return game
+  }
+
+  rematch(roomId, playerId, token) {
+    const game = this.require(roomId)
+    this.requireHost(game, playerId, token)
+    if (game.phase !== PHASE.FINISHED) throw new GameError('当前对局尚未结束')
+    if (game.seatCount < MIN_PLAYERS) throw new GameError('至少需要两位玩家')
+    game.phase = PHASE.LOBBY
+    game.start()
+    this.resetTurnClock(game)
+    this.notify(game)
+    return game
+  }
+
+  react(roomId, playerId, token, reaction) {
+    const game = this.require(roomId)
+    const player = this.authenticatePlayer(game, playerId, token)
+    if (player.ai) throw new GameError('该座位由 AI 托管')
+    if (!['NICE','CLOSE','TAKEOFF','AGAIN'].includes(reaction)) throw new GameError('未知互动表情')
+    const now = Date.now()
+    if (player.lastReactionAt && now - player.lastReactionAt < 2500) return game
+    player.lastReactionAt = now
+    game.lastReaction = { id: randomUUID(), seat: player.seat, reaction, at: now }
+    game.version += 1
     this.notify(game)
     return game
   }
@@ -142,10 +176,11 @@ export class RoomManager {
     const player = this.authenticatePlayer(game, playerId, token)
     if (game.phase === PHASE.LOBBY) {
       game.removePlayer(player.id)
-      if (game.players.length === 0) {
+      if (game.players.every(p => p.ai)) {
         this.rooms.delete(game.id)
         return { removed: true, deleted: true }
       }
+      if (game.players.find(p=>p.id===game.hostId)?.ai) game.hostId = game.players.find(p=>!p.ai).id
       this.notify(game)
       return { removed: true, deleted: false }
     }
@@ -154,6 +189,7 @@ export class RoomManager {
       player.connected = false
       game.pushLog(player.seat, `${player.nickname} 离开，本座位由 AI 托管`, 'SYSTEM')
       game.version += 1
+      if (game.hostId === player.id) game.hostId = game.players.find(p => !p.ai)?.id || null
       const humans = game.players.filter((candidate) => !candidate.ai)
       if (humans.length === 0) {
         game.endGame('所有玩家已离开')
@@ -164,8 +200,17 @@ export class RoomManager {
       this.notify(game)
       return { removed: false, deleted: false,托管: true }
     }
-    this.rooms.delete(game.id)
-    return { removed: false, deleted: true }
+    // 结算页离开只退出本人；保留其他玩家的结算和续局。
+    player.ai = true
+    player.connected = false
+    if (game.hostId === player.id) game.hostId = game.players.find(p => !p.ai)?.id || null
+    if (game.players.every(p => p.ai)) {
+      this.rooms.delete(game.id)
+      return { removed: false, deleted: true }
+    }
+    game.version += 1
+    this.notify(game)
+    return { removed: false, deleted: false }
   }
 
   resume(roomId, playerId, token) {
@@ -254,7 +299,9 @@ export class RoomManager {
   addAiPlayers(game, count) {
     for (let index = 0; index < count; index += 1) {
       if (game.players.length >= game.maxPlayers) break
-      game.addPlayer({ nickname: `AI ${index + 1}`, ai: true })
+      const names = ['云雀', '闪电', '北极星', '巡航者', '猎鹰', '风暴', '星轨']
+      const nickname = names.find(n => !game.players.some(p => p.nickname === n)) || `AI ${index + 1}`
+      game.addPlayer({ nickname, ai: true })
     }
   }
 
